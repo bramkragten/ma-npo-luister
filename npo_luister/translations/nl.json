@@ -1,0 +1,41 @@
+{
+  "manifest": {
+    "name": "NPO Luister",
+    "description": "Luister naar de podcasts van NPO Luister, de Nederlandse publieke omroep. Log in met een NPO-id om podcasts met je account te volgen."
+  },
+  "config_entries": {
+    "sign_in": {
+      "label": "Inloggen met een NPO-id",
+      "description": "Koppel je NPO-id om de podcasts die je in NPO Luister volgt te zien, en om podcasts vanuit Music Assistant te volgen. Je bevestigt het inloggen in je browser op id.npo.nl."
+    },
+    "signed_in_as": {
+      "label": "Ingelogd als {0}. Configureer deze provider opnieuw om uit te loggen of een ander NPO-id te gebruiken."
+    },
+    "not_signed_in": {
+      "label": "Niet ingelogd. Configureer deze provider opnieuw om in te loggen met een NPO-id."
+    }
+  },
+  "setup_flow": {
+    "user": {
+      "title": "NPO Luister instellen",
+      "description": "NPO Luister werkt zonder account. Log in met je NPO-id om de podcasts die je volgt in je bibliotheek te krijgen. NPO bewaart geen luistervoortgang in het account; Music Assistant houdt die zelf bij."
+    },
+    "device_login": {
+      "title": "Inloggen met je NPO-id",
+      "description": "Je code is {0}. Open met de knop hieronder id.npo.nl met de code al ingevuld, of ga op een ander apparaat naar id.npo.nl/koppel en vul hem daar in. Dit scherm gaat vanzelf verder zodra je bent ingelogd."
+    }
+  },
+  "errors": {
+    "login_failed": "Inloggen met je NPO-id is mislukt. Probeer het opnieuw."
+  },
+  "media": {
+    "folder": {
+      "popular": {
+        "name": "Populair"
+      },
+      "categories": {
+        "name": "Categorieën"
+      }
+    }
+  }
+}

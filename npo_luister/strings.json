@@ -1,0 +1,41 @@
+{
+  "manifest": {
+    "name": "NPO Luister",
+    "description": "Listen to the podcasts of NPO Luister, the Dutch public broadcaster. Sign in with an NPO-id to follow podcasts with your account."
+  },
+  "config_entries": {
+    "sign_in": {
+      "label": "Sign in with an NPO-id",
+      "description": "Link your NPO-id to see the podcasts you follow in NPO Luister, and to follow podcasts from Music Assistant. You confirm the login in your browser on id.npo.nl."
+    },
+    "signed_in_as": {
+      "label": "Signed in as {0}. To sign out or use another NPO-id, reconfigure this provider."
+    },
+    "not_signed_in": {
+      "label": "Not signed in. Reconfigure this provider to sign in with an NPO-id."
+    }
+  },
+  "setup_flow": {
+    "user": {
+      "title": "Set up NPO Luister",
+      "description": "NPO Luister works without an account. Sign in with your NPO-id to bring the podcasts you follow into your library. NPO keeps no listening progress in the account; Music Assistant keeps its own."
+    },
+    "device_login": {
+      "title": "Sign in with your NPO-id",
+      "description": "Your code is {0}. Use the button below to open id.npo.nl with the code filled in, or go to id.npo.nl/koppel on another device and enter it there. This screen updates by itself once you have signed in."
+    }
+  },
+  "errors": {
+    "login_failed": "Signing in with your NPO-id failed. Please try again."
+  },
+  "media": {
+    "folder": {
+      "popular": {
+        "name": "Popular"
+      },
+      "categories": {
+        "name": "Categories"
+      }
+    }
+  }
+}
