@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
@@ -17,7 +18,9 @@ from music_assistant_models.media_items import (
     Podcast,
     PodcastEpisode,
     ProviderMapping,
+    Radio,
 )
+from music_assistant_models.streamdetails import StreamMetadata
 
 from music_assistant.constants import DEFAULT_AUDIOBOOK_PODCAST_GENRE
 
@@ -117,6 +120,100 @@ def parse_episode(
         episode.metadata.add_image(_image(domain, str(image)))
     episode.metadata.chapters = parse_chapters(data.get("chapters"), duration) or None
     return episode
+
+
+def parse_radio(domain: str, instance_id: str, station: dict[str, str], logo: str | None) -> Radio:
+    """
+    Return a radio station from an NPO channel with live audio.
+
+    :param domain: The domain of the provider.
+    :param instance_id: The instance id of the provider.
+    :param station: The station, with its slug, name and website.
+    :param logo: The address of the logo of the station, if it has one.
+    """
+    website = station.get("url") or None
+    radio = Radio(
+        item_id=station["slug"],
+        provider=instance_id,
+        name=station["name"],
+        provider_mappings={
+            _mapping(
+                domain,
+                instance_id,
+                station["slug"],
+                AudioFormat(content_type=ContentType.AAC, channels=2),
+                website,
+            )
+        },
+    )
+    if logo:
+        radio.metadata.add_image(_image(domain, logo))
+    if website:
+        radio.metadata.links = {MediaItemLink(type=LinkType.WEBSITE, url=website)}
+    return radio
+
+
+def now_playing(
+    station_name: str,
+    track: dict[str, Any] | None,
+    broadcasts: Iterable[dict[str, Any]],
+    at: datetime,
+) -> StreamMetadata:
+    """
+    Return what a station plays at a time: a track, else the programme, else the station.
+
+    :param station_name: The name of the station.
+    :param track: The track the station played last, with when it started and ended.
+    :param broadcasts: The programmes of the station that day.
+    :param at: The time to look at.
+    """
+    programme = next(
+        (
+            item
+            for item in broadcasts
+            if _is_on_air(parse_datetime(item.get("from")), parse_datetime(item.get("until")), at)
+        ),
+        None,
+    )
+    picture = _programme_picture(programme)
+    if track and _is_on_air(
+        parse_datetime(track.get("from")), parse_datetime(track.get("until")), at
+    ):
+        cover = (track.get("radio_tracks") or {}).get("cover_url")
+        return StreamMetadata(
+            title=str(track.get("song") or ""),
+            artist=str(track.get("artist") or "") or None,
+            album=station_name,
+            image_url=str(cover or "") or picture,
+        )
+    if programme:
+        people = programme.get("radio_presenters") or []
+        presenters = [
+            str(presenter["name"])
+            for presenter in ([people] if isinstance(people, dict) else people)
+            if isinstance(presenter, dict) and presenter.get("name")
+        ]
+        return StreamMetadata(
+            title=str(programme.get("name") or station_name),
+            artist=", ".join(presenters) or None,
+            album=station_name,
+            image_url=picture,
+        )
+    return StreamMetadata(title=station_name)
+
+
+def _is_on_air(start: datetime | None, end: datetime | None, at: datetime) -> bool:
+    """Return True when the time falls between a start and an end."""
+    return start is not None and end is not None and start <= at < end
+
+
+def _programme_picture(programme: dict[str, Any] | None) -> str | None:
+    """Return the picture of a programme, which NPO gives as one asset or as a list."""
+    assets = (programme or {}).get("radio_photo_assets") or []
+    for asset in [assets] if isinstance(assets, dict) else assets:
+        if isinstance(asset, dict) and asset.get("url"):
+            return str(asset["url"])
+    return None
 
 
 def podcast_image_url(data: dict[str, Any]) -> str | None:

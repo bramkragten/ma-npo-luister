@@ -7,13 +7,28 @@ all instances, which holds back while NPO asks to wait.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlparse
 
-from music_assistant_models.errors import MediaNotFoundError, ResourceTemporarilyUnavailable
+from aiohttp import ClientResponseError
+from music_assistant_models.errors import (
+    MediaNotFoundError,
+    ResourceTemporarilyUnavailable,
+    UnplayableMediaError,
+)
 
 from music_assistant.helpers.throttle_retry import ThrottlerManager, parse_retry_after
 
-from .constants import GRAPHQL_URL, HEADERS, PLATFORM, REQUEST_TIMEOUT
+from .constants import (
+    GRAPHQL_URL,
+    HEADERS,
+    PLATFORM,
+    PORTAL_HOSTS,
+    REQUEST_TIMEOUT,
+    STREAM_LINK_URL,
+    STREAM_PROFILE,
+)
 
 if TYPE_CHECKING:
     from aiohttp import ClientSession
@@ -118,6 +133,48 @@ query Episode($id: String!) {{
     + EPISODE_FIELDS
 )
 
+STATIONS_QUERY = """
+query Stations {
+  core_channels(has_live_audio: true) {
+    data { slug name url }
+  }
+}
+"""
+
+LIVE_AUDIO_QUERY = """
+query LiveAudio($channel: String!) {
+  core_channels(slug: $channel) {
+    data { live_audio { token_url } }
+  }
+}
+"""
+
+NOW_PLAYING_QUERY = """
+query NowPlaying($channel: String!) {
+  radio_track_plays(channel: $channel, order_by: "from", order_direction: "desc", limit: 1) {
+    data { from until artist song radio_tracks { cover_url(size: MEDIUM) } }
+  }
+}
+"""
+
+BROADCASTS_QUERY = """
+query Broadcasts($channel: String!, $date: String!) {
+  core_channels(slug: $channel) {
+    data {
+      radio_broadcasts(date_range: $date) {
+        from until name
+        radio_photo_assets { url(width: 600, height: 600) }
+        radio_presenters { name }
+      }
+    }
+  }
+}
+"""
+
+# the square logo a website offers for the home screen of a phone
+TOUCH_ICON = re.compile(r'<link\b[^>]*\brel="apple-touch-icon"[^>]*>', re.IGNORECASE)
+HREF = re.compile(r'\bhref="([^"]+)"', re.IGNORECASE)
+
 
 class NpoLuisterApi:
     """Client for the catalogue of NPO Luister."""
@@ -212,30 +269,141 @@ class NpoLuisterApi:
             raise MediaNotFoundError(f"NPO Luister has no episode {episode_id}")
         return dict(episodes[0])
 
+    async def get_stations(self) -> list[dict[str, str]]:
+        """Return the radio stations with live audio, each with a slug, a name and a website."""
+        data = await self._query(STATIONS_QUERY, {})
+        return [
+            {
+                "slug": str(station["slug"]),
+                "name": str(station["name"]),
+                "url": str(station.get("url") or ""),
+            }
+            for station in (data.get("core_channels") or {}).get("data") or []
+            if station.get("slug") and station.get("name")
+        ]
+
+    async def get_stream_url(self, slug: str) -> str:
+        """
+        Return the address of the live stream of a station, an HLS playlist valid for a day.
+
+        :param slug: The slug of the station.
+        :raises MediaNotFoundError: When the station has no live audio.
+        :raises UnplayableMediaError: When NPO gives no stream for it.
+        """
+        data = await self._query(LIVE_AUDIO_QUERY, {"channel": slug})
+        stations = (data.get("core_channels") or {}).get("data") or []
+        live_audio = (stations[0].get("live_audio") if stations else None) or {}
+        if not (token_url := live_audio.get("token_url")):
+            raise MediaNotFoundError(f"NPO Luister has no live audio for {slug}")
+        token = await self._request("GET", str(token_url))
+        if not isinstance(token, dict) or not (player_token := token.get("playerToken")):
+            raise UnplayableMediaError(f"NPO gave no player token for {slug}")
+        link = await self._request(
+            "POST",
+            STREAM_LINK_URL,
+            json={"profileName": STREAM_PROFILE},
+            headers={"Authorization": str(player_token)},
+        )
+        stream = (link.get("stream") if isinstance(link, dict) else None) or {}
+        if not (stream_url := stream.get("streamURL")) or stream.get("drmType"):
+            raise UnplayableMediaError(f"NPO gave no stream without DRM for {slug}")
+        return str(stream_url)
+
+    async def get_now_playing(self, slug: str) -> dict[str, Any] | None:
+        """
+        Return the track a station played last, with when it started and ended.
+
+        :param slug: The slug of the station.
+        """
+        data = await self._query(NOW_PLAYING_QUERY, {"channel": slug})
+        plays = (data.get("radio_track_plays") or {}).get("data") or []
+        return dict(plays[0]) if plays else None
+
+    async def get_broadcasts(self, slug: str, date: str) -> list[dict[str, Any]]:
+        """
+        Return the programmes of a station on a day.
+
+        :param slug: The slug of the station.
+        :param date: The day in Dutch time, such as ``2026-12-17``.
+        """
+        data = await self._query(BROADCASTS_QUERY, {"channel": slug, "date": date})
+        stations = (data.get("core_channels") or {}).get("data") or []
+        return list((stations[0].get("radio_broadcasts") if stations else None) or [])
+
+    async def get_station_logo(self, website: str) -> str | None:
+        """
+        Return the logo of a station: the home screen icon of its website.
+
+        The website of a station on the NPO portal gives the logo of the portal, so none.
+        Some stations link a page that does not exist; the home page of the site has the logo
+        of the station family then, such as FunX for its genre stations.
+
+        :param website: The website of the station.
+        """
+        if not website or urlparse(website).hostname in PORTAL_HOSTS:
+            return None
+        home = urljoin(website, "/")
+        for page_url in dict.fromkeys((website, home)):
+            try:
+                page = await self._request("GET", page_url, text=True)
+            except ClientResponseError:
+                continue
+            if not isinstance(page, str) or not (link := TOUCH_ICON.search(page)):
+                continue
+            if href := HREF.search(link.group(0)):
+                icon: str = href.group(1)
+                return urljoin(page_url, icon.replace("&amp;", "&"))
+        return None
+
     async def _query(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
-        """Send a throttled GraphQL query, returning its data."""
-        async with (
-            THROTTLER.acquire(),
-            self._session.post(
-                GRAPHQL_URL,
-                json={"query": query, "variables": variables},
-                headers={**HEADERS, "Accept": "application/json"},
-                timeout=REQUEST_TIMEOUT,
-            ) as response,
-        ):
-            status = response.status
-            retry_after = response.headers.get("Retry-After")
-            if status == 429 or status >= 500:
-                wait = parse_retry_after(retry_after) or BACKOFF_SECONDS
-                THROTTLER.set_cooldown(wait)
-                raise ResourceTemporarilyUnavailable(
-                    f"NPO Luister is not available (HTTP {status})", backoff_time=wait
-                )
-            response.raise_for_status()
-            result = await response.json(content_type=None)
+        """Send a GraphQL query, returning its data."""
+        result = await self._request(
+            "POST", GRAPHQL_URL, json={"query": query, "variables": variables}
+        )
         if not isinstance(result, dict):
             raise TypeError("NPO Luister returned no data")
         if errors := result.get("errors"):
             messages = "; ".join(str(error.get("message")) for error in errors)
             raise RuntimeError(f"NPO Luister refused the query: {messages}")
         return dict(result.get("data") or {})
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        text: bool = False,
+    ) -> Any:
+        """
+        Send a throttled request to NPO, returning the JSON or the text of the answer.
+
+        :param method: The HTTP method.
+        :param url: The address to ask.
+        :param json: The JSON body to send.
+        :param headers: Headers to send besides the usual ones.
+        :param text: Return the answer as text instead of as JSON.
+        """
+        accept = "text/html" if text else "application/json"
+        async with (
+            THROTTLER.acquire(),
+            self._session.request(
+                method,
+                url,
+                json=json,
+                headers={**HEADERS, "Accept": accept, **(headers or {})},
+                timeout=REQUEST_TIMEOUT,
+            ) as response,
+        ):
+            status = response.status
+            if status == 429 or status >= 500:
+                wait = parse_retry_after(response.headers.get("Retry-After")) or BACKOFF_SECONDS
+                THROTTLER.set_cooldown(wait)
+                raise ResourceTemporarilyUnavailable(
+                    f"NPO Luister is not available (HTTP {status})", backoff_time=wait
+                )
+            response.raise_for_status()
+            if text:
+                return await response.text()
+            return await response.json(content_type=None)

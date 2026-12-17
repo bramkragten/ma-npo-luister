@@ -24,6 +24,17 @@ FAVORITES_URL: Final = (
 )
 PODCAST_URN_PREFIX: Final = "urn:npo:podcast:feed:"
 
+# the live radio: the token url of a station gives a player token, which the stream-link
+# service of the NPO player turns into an HLS stream without DRM
+STREAM_LINK_URL: Final = "https://prod.npoplayer.nl/stream-link"
+STREAM_PROFILE: Final = "hls"
+# the website of a station, when it is on the NPO portal, shows the logo of the portal
+PORTAL_HOSTS: Final = frozenset({"npo.nl", "www.npo.nl"})
+# what plays reaches the listener this long after NPO lists it: the stream runs some
+# seconds behind and Music Assistant starts it about 25 seconds before the live edge
+STREAM_DELAY_SECONDS: Final = 30
+STREAM_METADATA_UPDATE_INTERVAL: Final = 10
+
 HEADERS: Final = {"User-Agent": "Music Assistant"}
 REQUEST_TIMEOUT: Final = ClientTimeout(total=30)
 
@@ -36,6 +47,8 @@ CONF_DISPLAY_NAME: Final = "display_name"
 CONF_SIGN_IN: Final = "sign_in"
 
 # browse folders
+BROWSE_RADIO: Final = "radio"
+BROWSE_RADIO_TRANSLATION: Final = "radio_stations"
 BROWSE_POPULAR: Final = "popular"
 BROWSE_CATEGORIES: Final = "categories"
 

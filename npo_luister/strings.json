@@ -1,7 +1,7 @@
 {
   "manifest": {
     "name": "NPO Luister",
-    "description": "Listen to the podcasts of NPO Luister, the Dutch public broadcaster. Sign in with an NPO-id to follow podcasts with your account."
+    "description": "Listen to the live radio and the podcasts of NPO Luister, the Dutch public broadcaster. Sign in with an NPO-id to follow podcasts with your account."
   },
   "config_entries": {
     "sign_in": {

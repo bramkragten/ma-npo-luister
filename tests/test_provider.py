@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 from music_assistant_models.enums import FlowStepType, MediaType, ProviderFeature, ProviderTier
-from music_assistant_models.media_items import BrowseFolder, Podcast, PodcastEpisode
+from music_assistant_models.media_items import BrowseFolder, Podcast, PodcastEpisode, Radio
 
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.music_provider import MusicProvider
@@ -25,11 +25,13 @@ from npo_luister import auth
 from npo_luister.constants import CONF_REFRESH_TOKEN
 from npo_luister.parsers import (
     PodcastRef,
+    now_playing,
     parse_chapters,
     parse_datetime,
     parse_duration,
     parse_episode,
     parse_podcast,
+    parse_radio,
 )
 from tests import DOMAIN
 
@@ -121,6 +123,66 @@ def test_parse_podcast_and_episode() -> None:
     assert str(EPISODE["url"]) not in json.dumps(episode.to_dict())
 
 
+STATION = {"slug": "npo-radio-2", "name": "NPO Radio 2", "url": "https://www.nporadio2.nl/"}
+TRACK: dict[str, Any] = {
+    "from": "2026-12-17 20:50:15",
+    "until": "2026-12-17 20:54:16",
+    "artist": "Sam Fender Ft. Olivia Dean",
+    "song": "Rein Me In",
+    "radio_tracks": {"cover_url": "https://npo-artistdb.b-cdn.net/images/ReinMeIn2.png"},
+}
+BROADCASTS: list[dict[str, Any]] = [
+    {
+        "from": "2026-12-17 20:00:00",
+        "until": "2026-12-17 22:00:00",
+        "name": "Met Morad",
+        "radio_photo_assets": {"url": "https://img/morad.jpg"},
+        "radio_presenters": [{"name": "Morad El Ouakili"}],
+    },
+    {
+        "from": "2026-12-17 22:00:00",
+        "until": "2026-12-18 00:00:00",
+        "name": "Tims Avondslot",
+        "radio_photo_assets": None,
+        "radio_presenters": [],
+    },
+]
+
+
+def test_parse_radio() -> None:
+    """A station keeps its slug, name, logo and website."""
+    radio = parse_radio(DOMAIN, f"{DOMAIN}--test", STATION, "https://www.nporadio2.nl/logo.png")
+    assert radio.item_id == "npo-radio-2"
+    assert radio.name == "NPO Radio 2"
+    assert radio.image is not None
+    assert radio.image.path == "https://www.nporadio2.nl/logo.png"
+    assert parse_radio(DOMAIN, f"{DOMAIN}--test", STATION, None).image is None
+
+
+def test_now_playing() -> None:
+    """A track while it plays, else the programme on air, else the station."""
+    during_track = parse_datetime("2026-12-17 20:52:00")
+    assert during_track is not None
+    metadata = now_playing("NPO Radio 2", TRACK, BROADCASTS, during_track)
+    assert (metadata.title, metadata.artist) == ("Rein Me In", "Sam Fender Ft. Olivia Dean")
+    assert metadata.image_url == "https://npo-artistdb.b-cdn.net/images/ReinMeIn2.png"
+
+    after_track = parse_datetime("2026-12-17 20:55:00")
+    assert after_track is not None
+    metadata = now_playing("NPO Radio 2", TRACK, BROADCASTS, after_track)
+    assert (metadata.title, metadata.artist) == ("Met Morad", "Morad El Ouakili")
+    assert metadata.image_url == "https://img/morad.jpg"
+
+    late = parse_datetime("2026-12-17 23:30:00")
+    assert late is not None
+    metadata = now_playing("NPO Radio 2", TRACK, BROADCASTS, late)
+    assert (metadata.title, metadata.artist, metadata.image_url) == ("Tims Avondslot", None, None)
+
+    night = parse_datetime("2026-12-18 03:00:00")
+    assert night is not None
+    assert now_playing("NPO Radio 2", None, BROADCASTS, night).title == "NPO Radio 2"
+
+
 async def test_provider_loads(mass: MusicAssistant) -> None:
     """The server loads the provider from this repository as a community provider."""
     assert mass.get_provider_manifest(DOMAIN).tier == ProviderTier.COMMUNITY
@@ -156,7 +218,7 @@ async def test_live_catalogue(mass: MusicAssistant) -> None:
     assert result.podcasts[0].item_id == TEST_PODCAST_ID
 
     root = await provider.browse(f"{provider.instance_id}://")
-    assert [item.item_id for item in root] == ["popular", "categories"]
+    assert [item.item_id for item in root] == ["radio", "popular", "categories"]
     popular = await provider.browse(f"{provider.instance_id}://popular")
     assert len(popular) >= 10
     assert all(isinstance(item, Podcast) for item in popular)
@@ -183,6 +245,38 @@ async def test_live_catalogue(mass: MusicAssistant) -> None:
     async with mass.http_session.get(details.path, headers={"Range": "bytes=0-1023"}) as resp:
         assert resp.status in (200, 206)
         assert resp.headers["Content-Type"].startswith("audio/")
+
+
+@LIVE
+async def test_live_radio(mass: MusicAssistant) -> None:
+    """List the stations with their logos, find one, get its stream and what it plays."""
+    provider = await _setup_without_account(mass)
+
+    stations = await provider.browse(f"{provider.instance_id}://radio")
+    assert len(stations) >= 10
+    assert all(isinstance(item, Radio) for item in stations)
+    by_slug = {item.item_id: item for item in stations}
+    radio2 = by_slug["npo-radio-2"]
+    assert radio2.name == "NPO Radio 2"
+    assert radio2.image is not None
+    # a station on the NPO portal gets no logo instead of the one of the portal
+    assert by_slug["npo-politiek-nieuws"].image is None
+    # a station whose page does not exist gets the logo of its family from the home page
+    assert by_slug["npo-funx-arab"].image is not None
+
+    result = await provider.search("radio 2", [MediaType.RADIO], limit=5)
+    assert [radio.item_id for radio in result.radio] == ["npo-radio-2"]
+    assert (await provider.get_radio("npo-radio-2")).name == "NPO Radio 2"
+
+    details = await provider.get_stream_details("npo-radio-2", MediaType.RADIO)
+    assert isinstance(details.path, str)
+    async with mass.http_session.get(details.path) as resp:
+        assert resp.status == 200
+        assert (await resp.text()).startswith("#EXTM3U")
+    assert details.stream_metadata_update_callback is not None
+    await details.stream_metadata_update_callback(details, 0)
+    assert details.stream_metadata is not None
+    assert details.stream_metadata.title
 
 
 @pytest.fixture
